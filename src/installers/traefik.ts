@@ -1,18 +1,37 @@
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import type { CertFiles, CertInfo, CertInstaller } from '../types.js';
+import { replaceFiles, withClosedKeys } from './replace-files.js';
+
+/**
+ * Returns the program and its arguments, or null when there is no command. It never goes through a shell:
+ * text is split on spaces, and text that needs a shell is refused instead of being run differently.
+ */
+function parseReloadCommand(command: unknown): string[] | null {
+    if (command === undefined || command === null) return null;
+    if (typeof command === 'string') {
+        const words = command.split(' ').filter(Boolean);
+        if (!words.length) return null;
+        if (/^[\w@%+=:,./ -]+$/.test(command) && !words[0].includes('=')) return words;
+    } else if (Array.isArray(command) && command[0] && command.every(part => typeof part === 'string')) {
+        return command;
+    }
+    throw new Error('reloadCommand does not run in a shell. Write it in the settings file as a list of a program and its arguments, for example ["docker", "restart", "traefik"]');
+}
 
 export class TraefikInstaller implements CertInstaller {
     readonly name = 'traefik';
     private certFile: string;
     private keyFile: string;
-    private reloadCommand?: string;
+    private reloadCommand: string[] | null;
+    private groupReadableKey: boolean;
 
-    constructor(certFile: string, keyFile: string, reloadCommand?: string) {
+    constructor(certFile: string, keyFile: string, reloadCommand?: string | string[], groupReadableKey = false) {
         this.certFile = certFile;
         this.keyFile = keyFile;
-        this.reloadCommand = reloadCommand;
+        this.reloadCommand = parseReloadCommand(reloadCommand);
+        this.groupReadableKey = groupReadableKey;
     }
 
     async install(domain: string, files: CertFiles): Promise<{ success: boolean; message: string }> {
@@ -20,18 +39,19 @@ export class TraefikInstaller implements CertInstaller {
             // Write cert (fullchain) and key
             fs.mkdirSync(path.dirname(this.certFile), { recursive: true });
             fs.mkdirSync(path.dirname(this.keyFile), { recursive: true });
-            fs.writeFileSync(this.certFile, files.fullchain);
-            fs.writeFileSync(this.keyFile, files.key);
+            const closed = replaceFiles([
+                { path: this.certFile, content: files.fullchain },
+                { path: this.keyFile, content: files.key, secret: true, groupReadable: this.groupReadableKey },
+            ]);
 
             // Reload Traefik if command provided
             if (this.reloadCommand) {
-                execSync(this.reloadCommand, { timeout: 10000 });
+                const [program, ...args] = this.reloadCommand;
+                execFileSync(program, args, { timeout: 10000 });
             }
 
-            return {
-                success: true,
-                message: `Certificate written to ${this.certFile} and ${this.keyFile}${this.reloadCommand ? ' (Traefik reloaded)' : ' (Traefik auto-detects file changes)'}`,
-            };
+            const message = `Certificate written to ${this.certFile} and ${this.keyFile}${this.reloadCommand ? ' (Traefik reloaded)' : ' (Traefik auto-detects file changes)'}`;
+            return { success: true, message: withClosedKeys(message, closed, this.groupReadableKey) };
         } catch (e) {
             return {
                 success: false,
@@ -45,9 +65,10 @@ export class TraefikInstaller implements CertInstaller {
 
         try {
             // Parse cert with openssl
-            const out = execSync(
-                `openssl x509 -in "${this.certFile}" -noout -subject -enddate -startdate -serial -ext subjectAltName 2>&1`,
-                { encoding: 'utf8', timeout: 5000 }
+            const out = execFileSync(
+                'openssl',
+                ['x509', '-in', this.certFile, '-noout', '-subject', '-enddate', '-startdate', '-serial', '-ext', 'subjectAltName'],
+                { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }
             );
 
             const notAfterMatch = out.match(/notAfter=(.+)/);

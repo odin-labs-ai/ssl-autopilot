@@ -15,6 +15,17 @@ AI-driven SSL certificate automation. MCP server + CLI for fully automated Let's
 
 ## Quick Start
 
+Install a fixed version from this repository:
+
+```bash
+git clone --branch v1.1.0 https://github.com/odin-labs-ai/ssl-autopilot.git
+cd ssl-autopilot
+npm ci     # exactly the dependency versions of this release
+npm link   # makes the ssl-autopilot command available; keep this folder
+```
+
+ssl-autopilot is not published in the npm registry. A package with this name there is not ours.
+
 ### As MCP Server (Claude Code / AI Agents)
 
 Add to your Claude Code settings (`.claude/settings.json`):
@@ -23,8 +34,7 @@ Add to your Claude Code settings (`.claude/settings.json`):
 {
   "mcpServers": {
     "ssl-autopilot": {
-      "command": "npx",
-      "args": ["ssl-autopilot"]
+      "command": "ssl-autopilot"
     }
   }
 }
@@ -41,8 +51,6 @@ Then in Claude Code:
 ### As CLI
 
 ```bash
-npm install -g ssl-autopilot
-
 # Configure a domain
 ssl-autopilot configure  # (interactive, via MCP)
 
@@ -61,8 +69,10 @@ ssl-autopilot list
 
 ```bash
 # Renew all domains daily at 3 AM (only renews if near expiry)
-0 3 * * * cd /opt/ssl-renew && npx ssl-autopilot renew-all >> /var/log/ssl-autopilot.log 2>&1
+0 3 * * * /usr/local/bin/ssl-autopilot renew-all >> /var/log/ssl-autopilot.log 2>&1
 ```
+
+Use the path that `which ssl-autopilot` shows: cron often does not know it.
 
 ## Configuration
 
@@ -93,7 +103,11 @@ Config lives at `~/.ssl-autopilot/config.json`:
 }
 ```
 
+The settings file holds API keys. It and the backups of private keys are only for their owner; every start and every renewal corrects this for existing files and says so.
+
 ## DNS Providers
+
+Challenge values are added next to other TXT records at the same name, and only those values are removed afterwards. GoDaddy and Route 53 replace all values of a name at once, so do not let two programs change the same challenge name at the same moment.
 
 ### GoDaddy
 
@@ -155,9 +169,11 @@ Writes cert files and optionally reloads Traefik. Traefik's file provider auto-d
   "type": "traefik",
   "certFile": "/etc/traefik/certs/example.com.crt",
   "keyFile": "/etc/traefik/certs/example.com.key",
-  "reloadCommand": "docker restart traefik"
+  "reloadCommand": ["docker", "restart", "traefik"]
 }
 ```
+
+`reloadCommand` is a program and its arguments. It runs without a shell; text such as `"docker restart traefik"` is split on spaces, and text with shell characters is refused. Only the settings file can set it, `ssl_configure` cannot.
 
 ### File
 
@@ -171,6 +187,14 @@ Simple file output for custom workflows.
 ```
 
 Output structure: `{certDir}/{domain}/privkey.pem`, `cert.pem`, `fullchain.pem`, `chain.pem`
+
+### Rights of the key file
+
+The key file is only for its owner (mode 0600), and an existing file keeps its owner and group. If your web server reads the key through its group, add `"groupReadableKey": true` to the `traefik` or `file` installer in the settings file: the key then gets mode 0640. Check that the file has the right group.
+
+### Containers
+
+Files are replaced by a rename, so that a reader never sees half a file. Mount the **folder** with the certificates into your container, not the single files: a container with a single file mounted keeps the old file until it is restarted. When ssl-autopilot itself runs in a container and a target is mounted as a single file, it writes that file in place.
 
 ## MCP Tools
 
@@ -190,7 +214,7 @@ Output structure: `{certDir}/{domain}/privkey.pem`, `cert.pem`, `fullchain.pem`,
 4. **Validation** — Let's Encrypt verifies the DNS records
 5. **Certificate** — Downloads the signed certificate
 6. **Installation** — Installs via your configured installer (cPanel API, Traefik files, etc.)
-7. **Cleanup** — Removes challenge DNS records, backs up cert files
+7. **Cleanup** — Removes its own challenge DNS values, backs up cert files
 
 ## Requirements
 

@@ -2,18 +2,16 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
-import { loadConfig, addDomain, removeDomain, getDomain, getConfigDir } from './config.js';
-import { createDnsProvider } from './dns/index.js';
+import { loadConfig, addDomain, removeDomain, getDomain, getConfigDir, keepOwnerSettings, secureStoredFiles } from './config.js';
 import { createInstaller } from './installers/index.js';
-import { obtainCertificate } from './acme/client.js';
+import { getLiveCertInfo } from './live.js';
+import { renewDomain } from './renew.js';
 import type { DomainConfig, DnsProviderConfig, InstallerConfig } from './types.js';
 
 const server = new McpServer({
     name: 'ssl-autopilot',
-    version: '1.0.0',
+    version: '1.1.0',
 });
 
 // === Tool: ssl_status ===
@@ -63,40 +61,9 @@ server.tool(
                 return { content: [{ type: 'text', text: `Domain '${domain}' not configured. Use ssl_configure first.` }], isError: true };
             }
 
-            const installer = createInstaller(cfg.installer);
-            const renewBefore = cfg.renewBeforeDays ?? 30;
-
-            // Check if renewal needed
-            if (!force && installer.checkCurrent) {
-                const current = await installer.checkCurrent(domain);
-                if (current && current.daysRemaining > renewBefore) {
-                    return { content: [{ type: 'text', text: `Certificate still valid for ${current.daysRemaining} days (renew threshold: ${renewBefore}). Use force=true to override.` }] };
-                }
-            }
-
-            // Obtain new certificate
-            const dnsProvider = createDnsProvider(cfg.dns);
-            log(`Starting renewal for ${domain}`);
-            const files = await obtainCertificate(cfg, dnsProvider, {
-                environment: loadConfig().acmeEnvironment || 'production',
-                log,
-            });
-
-            // Backup
-            const backupDir = path.join(getConfigDir(), 'backups', domain, new Date().toISOString().replace(/[:.]/g, '-'));
-            fs.mkdirSync(backupDir, { recursive: true });
-            fs.writeFileSync(path.join(backupDir, 'privkey.pem'), files.key);
-            fs.writeFileSync(path.join(backupDir, 'cert.pem'), files.cert);
-            fs.writeFileSync(path.join(backupDir, 'fullchain.pem'), files.fullchain);
-            fs.writeFileSync(path.join(backupDir, 'chain.pem'), files.cabundle);
-            log(`Backup saved to ${backupDir}`);
-
-            // Install
-            log('Installing certificate...');
-            const result = await installer.install(domain, files);
-            log(`Install result: ${result.message}`);
-
-            return { content: [{ type: 'text', text: logs.join('\n') + `\n\nResult: ${result.success ? 'SUCCESS' : 'FAILED'} - ${result.message}` }] };
+            const message = await renewDomain(cfg, { force, log });
+            const result = message === null ? 'Result: NOT NEEDED' : `Result: SUCCESS - ${message}`;
+            return { content: [{ type: 'text', text: `${logs.join('\n')}\n\n${result}` }] };
         } catch (e) {
             logs.push(`ERROR: ${e instanceof Error ? e.message : String(e)}`);
             return { content: [{ type: 'text', text: logs.join('\n') }], isError: true };
@@ -123,12 +90,16 @@ server.tool(
         installerToken: z.string().optional().describe('cPanel API token (cPanel only)'),
         installerCertFile: z.string().optional().describe('Certificate file path (Traefik only)'),
         installerKeyFile: z.string().optional().describe('Key file path (Traefik only)'),
-        installerReloadCmd: z.string().optional().describe('Reload command (Traefik only)'),
+        installerReloadCmd: z.string().optional().describe('Not accepted: the owner sets reloadCommand in the settings file'),
         installerCertDir: z.string().optional().describe('Output directory (file installer only)'),
         renewBeforeDays: z.number().default(30).describe('Renew when fewer than N days remain'),
     },
     async (params) => {
         try {
+            if (params.installerReloadCmd !== undefined) {
+                return { content: [{ type: 'text', text: `installerReloadCmd is not accepted: a reload command can only be set by the owner, as "reloadCommand" in ${path.join(getConfigDir(), 'config.json')}. Nothing was changed.` }], isError: true };
+            }
+
             let dns: DnsProviderConfig;
             switch (params.dnsProvider) {
                 case 'godaddy':
@@ -156,12 +127,14 @@ server.tool(
                     if (!params.installerCertFile || !params.installerKeyFile) {
                         return { content: [{ type: 'text', text: 'Traefik requires installerCertFile and installerKeyFile' }], isError: true };
                     }
-                    installer = { type: 'traefik', certFile: params.installerCertFile, keyFile: params.installerKeyFile, reloadCommand: params.installerReloadCmd };
+                    installer = { type: 'traefik', certFile: params.installerCertFile, keyFile: params.installerKeyFile };
                     break;
                 case 'file':
                     installer = { type: 'file', certDir: params.installerCertDir || path.join(getConfigDir(), 'certs') };
                     break;
             }
+
+            const dropped = keepOwnerSettings(installer, getDomain(params.domain)?.installer);
 
             const domainConfig: DomainConfig = {
                 domain: params.domain,
@@ -173,7 +146,8 @@ server.tool(
             };
 
             addDomain(domainConfig);
-            return { content: [{ type: 'text', text: `Domain '${params.domain}' configured.\nDNS: ${params.dnsProvider}\nInstaller: ${params.installerType}\nAlt names: ${params.altNames.join(', ') || 'none'}\nRenew before: ${params.renewBeforeDays} days\n\nRun ssl_renew to issue the certificate.` }] };
+            const note = dropped.length ? `\n\nNote: the files changed, so these settings of the owner were not taken over: ${dropped.join(', ')}. The owner can set them again in the settings file.` : '';
+            return { content: [{ type: 'text', text: `Domain '${params.domain}' configured.\nDNS: ${params.dnsProvider}\nInstaller: ${params.installerType}\nAlt names: ${params.altNames.join(', ') || 'none'}\nRenew before: ${params.renewBeforeDays} days${note}\n\nRun ssl_renew to issue the certificate.` }] };
         } catch (e) {
             return { content: [{ type: 'text', text: `Error: ${e instanceof Error ? e.message : String(e)}` }], isError: true };
         }
@@ -231,20 +205,9 @@ function formatCertInfo(info: { domain: string; issuer: string; notBefore: Date;
     ].join('\n');
 }
 
-function getLiveCertInfo(domain: string): string {
-    try {
-        const out = execSync(
-            `echo | openssl s_client -servername ${domain} -connect ${domain}:443 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName -serial 2>&1`,
-            { encoding: 'utf8', timeout: 10000 }
-        );
-        return out.trim() || `Could not retrieve certificate for ${domain}`;
-    } catch {
-        return `Could not connect to ${domain}:443`;
-    }
-}
-
 // === Start server ===
 async function main() {
+    secureStoredFiles(console.error); // stdout belongs to the protocol
     const transport = new StdioServerTransport();
     await server.connect(transport);
 }

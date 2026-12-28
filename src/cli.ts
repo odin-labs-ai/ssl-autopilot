@@ -1,11 +1,7 @@
 #!/usr/bin/env node
-import { loadConfig, getDomain, addDomain } from './config.js';
-import { createDnsProvider } from './dns/index.js';
+import { loadConfig, getDomain, secureStoredFiles } from './config.js';
 import { createInstaller } from './installers/index.js';
-import { obtainCertificate } from './acme/client.js';
-import fs from 'fs';
-import path from 'path';
-import { getConfigDir } from './config.js';
+import { renewDomain } from './renew.js';
 
 const args = process.argv.slice(2);
 const command = args[0];
@@ -41,71 +37,38 @@ For AI agent integration, use as MCP server:
   {
     "mcpServers": {
       "ssl-autopilot": {
-        "command": "npx",
-        "args": ["ssl-autopilot"]
+        "command": "ssl-autopilot"
       }
     }
   }
 `);
 }
 
-async function renewDomain(domain: string, force: boolean) {
+async function renew(domain: string, force: boolean) {
     const cfg = getDomain(domain);
-    if (!cfg) {
-        console.error(`Domain '${domain}' not configured.`);
-        process.exit(1);
-    }
-
-    const log = (msg: string) => console.log(`[${new Date().toISOString()}] ${msg}`);
-    const installer = createInstaller(cfg.installer);
-    const renewBefore = cfg.renewBeforeDays ?? 30;
-
-    // Check if renewal needed
-    if (!force && installer.checkCurrent) {
-        const current = await installer.checkCurrent(domain);
-        if (current && current.daysRemaining > renewBefore) {
-            log(`Certificate valid for ${current.daysRemaining} days (threshold: ${renewBefore}). Skipping.`);
-            return;
-        }
-    }
-
-    // Obtain certificate
-    const dnsProvider = createDnsProvider(cfg.dns);
-    const config = loadConfig();
-    log(`Starting renewal for ${domain}`);
-    const files = await obtainCertificate(cfg, dnsProvider, {
-        environment: config.acmeEnvironment || 'production',
-        log,
-    });
-
-    // Backup
-    const backupDir = path.join(getConfigDir(), 'backups', domain, new Date().toISOString().replace(/[:.]/g, '-'));
-    fs.mkdirSync(backupDir, { recursive: true });
-    fs.writeFileSync(path.join(backupDir, 'privkey.pem'), files.key);
-    fs.writeFileSync(path.join(backupDir, 'cert.pem'), files.cert);
-    fs.writeFileSync(path.join(backupDir, 'fullchain.pem'), files.fullchain);
-    fs.writeFileSync(path.join(backupDir, 'chain.pem'), files.cabundle);
-    log(`Backup: ${backupDir}`);
-
-    // Install
-    log('Installing...');
-    const result = await installer.install(domain, files);
-    log(`${result.success ? 'SUCCESS' : 'FAILED'}: ${result.message}`);
-
-    if (!result.success) process.exit(1);
+    if (!cfg) throw new Error(`Domain '${domain}' not configured.`);
+    await renewDomain(cfg, { force, log: msg => console.log(`[${new Date().toISOString()}] ${msg}`) });
 }
 
 async function main() {
+    // `ssl-autopilot` without a command, started by a program and not by a person: the MCP server of the README
+    if (!command && !process.stdin.isTTY) {
+        await import('./index.js');
+        return;
+    }
+
     if (!command || command === '--help' || command === '-h') {
         usage();
         return;
     }
 
+    secureStoredFiles(console.error);
+
     switch (command) {
         case 'renew': {
             const domain = args[1];
             if (!domain) { console.error('Usage: ssl-autopilot renew <domain>'); process.exit(1); }
-            await renewDomain(domain, args.includes('--force'));
+            await renew(domain, args.includes('--force'));
             break;
         }
 
@@ -113,13 +76,16 @@ async function main() {
             const config = loadConfig();
             if (!config.domains.length) { console.log('No domains configured.'); return; }
             const force = args.includes('--force');
+            let failed = 0;
             for (const d of config.domains) {
                 try {
-                    await renewDomain(d.domain, force);
+                    await renew(d.domain, force);
                 } catch (e) {
+                    failed++;
                     console.error(`Failed to renew ${d.domain}: ${e instanceof Error ? e.message : String(e)}`);
                 }
             }
+            if (failed) throw new Error(`${failed} of ${config.domains.length} domains failed`);
             break;
         }
 
