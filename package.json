@@ -1,17 +1,23 @@
 {
   "name": "ssl-autopilot",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "private": true,
   "description": "AI-driven SSL certificate automation via MCP. ACME DNS-01 challenges with GoDaddy, Cloudflare, and Route53. Auto-install to cPanel and Traefik.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
     "ssl-autopilot": "dist/cli.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc",
+    "prepare": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
-    "cli": "node dist/cli.js"
+    "cli": "node dist/cli.js",
+    "test": "tsc && node --test --test-timeout=30000 \"test/*.test.mjs\""
   },
   "keywords": [
     "ssl",
@@ -39,9 +45,9 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.11.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "acme-client": "^5.4.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

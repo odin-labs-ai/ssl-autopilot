@@ -8,9 +8,9 @@ export function createInstaller(config: InstallerConfig): CertInstaller {
         case 'cpanel':
             return new CpanelInstaller(config.host, config.username, config.apiToken);
         case 'traefik':
-            return new TraefikInstaller(config.certFile, config.keyFile, config.reloadCommand);
+            return new TraefikInstaller(config.certFile, config.keyFile, config.reloadCommand, config.groupReadableKey === true);
         case 'file':
-            return new FileInstaller(config.certDir);
+            return new FileInstaller(config.certDir, config.groupReadableKey === true);
         default:
             throw new Error(`Unknown installer: ${(config as { type: string }).type}`);
     }

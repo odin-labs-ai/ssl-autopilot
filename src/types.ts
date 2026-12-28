@@ -15,8 +15,14 @@ export type DnsProviderConfig =
 
 export type InstallerConfig =
     | { type: 'cpanel'; host: string; username: string; apiToken: string }
-    | { type: 'traefik'; certFile: string; keyFile: string; reloadCommand?: string }
-    | { type: 'file'; certDir: string };
+    | { type: 'traefik'; certFile: string; keyFile: string } & OwnerSettings & { reloadCommand?: string | string[] }
+    | { type: 'file'; certDir: string } & OwnerSettings;
+
+/** Only read from the settings file, never accepted from a caller of the MCP tools (as is `reloadCommand`) */
+export interface OwnerSettings {
+    /** The group of the key file may read it (mode 0640 instead of 0600) */
+    groupReadableKey?: boolean;
+}
 
 export interface CertInfo {
     domain: string;
@@ -45,8 +51,10 @@ export interface RenewalResult {
 
 export interface DnsProvider {
     name: string;
-    setTxtRecord(zone: string, name: string, value: string, ttl?: number): Promise<void>;
-    removeTxtRecord(zone: string, name: string): Promise<void>;
+    /** Adds the value(s) to the TXT records at `name`; values that are already there stay. */
+    setTxtRecord(zone: string, name: string, value: string | string[], ttl?: number): Promise<void>;
+    /** Deletes only the given value(s) at `name`; succeeds when they are not there. */
+    removeTxtRecord(zone: string, name: string, value: string | string[]): Promise<void>;
 }
 
 export interface CertInstaller {
