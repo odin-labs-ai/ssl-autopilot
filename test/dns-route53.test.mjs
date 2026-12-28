@@ -217,3 +217,34 @@ test('Route 53: a failed delete is an error', async () => {
     await assert.rejects(provider().removeTxtRecord('example.com', '_acme-challenge', 'one'), /400/);
     assert.deepEqual(requests.map(r => r.method), ['GET', 'POST']);
 });
+
+for (const [form, quote] of [['plain', '"'], ['named', '&quot;'], ['decimal', '&#34;'], ['hexadecimal', '&#x22;']]) {
+    const listed = (...values) => ({
+        list: listing(recordSet('_acme-challenge.example.com.', 'TXT', 317, values.map(v => `${quote}${v}${quote}`))),
+    });
+
+    test(`Route 53: own values are recognised with ${form} quotes in the listing`, async () => {
+        const requests = fakeRoute53(listed('one', 'other', 'two'));
+        await provider().removeTxtRecord('example.com', '_acme-challenge', ['one', 'two']);
+
+        assert.deepEqual(requests.map(r => r.method), ['GET', 'POST']);
+        assert.match(requests[1].body, /<Action>UPSERT<\/Action>/);
+        assert.deepEqual(valuesIn(requests[1].body), [`${quote}other${quote}`]);
+    });
+
+    test(`Route 53: a set with only own values is deleted as listed with ${form} quotes`, async () => {
+        const requests = fakeRoute53(listed('one', 'two'));
+        await provider().removeTxtRecord('example.com', '_acme-challenge', ['one', 'two']);
+
+        assert.deepEqual(requests.map(r => r.method), ['GET', 'POST']);
+        assert.match(requests[1].body, /<Action>DELETE<\/Action>/);
+        assert.deepEqual(valuesIn(requests[1].body), [`${quote}one${quote}`, `${quote}two${quote}`]);
+    });
+
+    test(`Route 53: adding with ${form} quotes in the listing repeats no value and drops the placeholder`, async () => {
+        const requests = fakeRoute53(listed('other', 'removed', 'two'));
+        await provider().setTxtRecord('example.com', '_acme-challenge', ['one', 'two']);
+
+        assert.deepEqual(valuesIn(requests[1].body), [`${quote}other${quote}`, `${quote}two${quote}`, '"one"']);
+    });
+}

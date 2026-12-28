@@ -11,7 +11,7 @@ import type { DomainConfig, DnsProviderConfig, InstallerConfig } from './types.j
 
 const server = new McpServer({
     name: 'ssl-autopilot',
-    version: '1.1.0',
+    version: '1.1.1',
 });
 
 // === Tool: ssl_status ===
