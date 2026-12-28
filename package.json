@@ -1,6 +1,6 @@
 {
   "name": "ssl-autopilot",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "AI-driven SSL certificate automation via MCP. ACME DNS-01 challenges with GoDaddy, Cloudflare, and Route53. Auto-install to cPanel and Traefik.",
   "type": "module",

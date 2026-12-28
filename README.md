@@ -18,7 +18,7 @@ AI-driven SSL certificate automation. MCP server + CLI for fully automated Let's
 Install a fixed version from this repository:
 
 ```bash
-git clone --branch v1.1.0 https://github.com/odin-labs-ai/ssl-autopilot.git
+git clone --branch v1.1.1 https://github.com/odin-labs-ai/ssl-autopilot.git
 cd ssl-autopilot
 npm ci     # exactly the dependency versions of this release
 npm link   # makes the ssl-autopilot command available; keep this folder

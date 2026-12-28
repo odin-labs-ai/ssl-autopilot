@@ -17,6 +17,9 @@ function awsEncode(text: string): string {
 // Values stay as Route 53 writes them, with their quotes and escapes
 const valuesOf = (recordSet: string) => [...recordSet.matchAll(/<Value>([\s\S]*?)<\/Value>/g)].map(m => m[1]);
 
+/** For comparing only: XML allows a quote to be written as itself or as an entity */
+const unescapeQuotes = (value: string) => value.replace(/&(?:quot|#0*34|#x0*22);/g, '"');
+
 const recordsXml = (values: string[]) =>
     `<ResourceRecords>${[...new Set(values)].map(v => `<ResourceRecord><Value>${v}</Value></ResourceRecord>`).join('')}</ResourceRecords>`;
 
@@ -157,8 +160,9 @@ export class Route53DnsProvider implements DnsProvider {
         const listed = await this.findTxtRecordSet(zoneId, fqdn);
         if (listed) {
             // Version 1.0.0 left the value "removed" behind instead of deleting its records
-            const present = valuesOf(listed).filter(v => v !== '"removed"');
-            await this.changeRecordSet(zoneId, 'UPSERT', withValues(listed, [...present, ...wanted]));
+            const present = valuesOf(listed).filter(v => unescapeQuotes(v) !== '"removed"');
+            const missing = wanted.filter(v => !present.some(p => unescapeQuotes(p) === v));
+            await this.changeRecordSet(zoneId, 'UPSERT', withValues(listed, [...present, ...missing]));
             return;
         }
 
@@ -179,7 +183,7 @@ export class Route53DnsProvider implements DnsProvider {
 
         const own = [value].flat().map(v => `"${v}"`);
         const present = valuesOf(listed);
-        const others = present.filter(v => !own.includes(v));
+        const others = present.filter(v => !own.includes(unescapeQuotes(v)));
         if (others.length === present.length) return;
 
         // Route 53 deletes only an exact match, so the listed set is sent back unchanged
